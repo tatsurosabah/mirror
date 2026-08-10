@@ -126,6 +126,20 @@
   .rec-btn.rec .core{ width:22px; height:22px; border-radius:5px; }
   .rec-time{ font-size:13px; color:var(--faint); letter-spacing:1px; font-variant-numeric:tabular-nums; }
   audio{ width:100%; margin-top:4px; }
+  .rec-card{ border-top:.5px solid var(--line); padding:15px 16px; }
+  .rec-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:9px; }
+  .rec-head .n{ font-size:13px; color:var(--ink-soft); letter-spacing:.5px; font-variant-numeric:tabular-nums; }
+  .rec-head .x{ background:none; border:none; color:var(--faint); font-size:12px; cursor:pointer; font-family:inherit; }
+  .tr-box{ width:100%; border:.5px solid var(--line); border-radius:9px; padding:12px 13px; font-size:15px;
+    font-family:inherit; line-height:1.7; background:var(--paper); color:var(--ink); outline:none;
+    resize:none; min-height:88px; margin-top:8px; }
+  .tr-warn{ font-size:12px; color:var(--terra); padding:9px 2px 0; line-height:1.6; }
+  .btn-sm{ width:100%; margin-top:10px; padding:11px; border-radius:10px; border:.5px solid var(--line);
+    background:var(--card); color:var(--ink); font-size:13px; font-family:inherit; cursor:pointer; letter-spacing:.4px; }
+  .btn-sm:disabled{ opacity:.38; cursor:default; }
+  .rec-gone{ font-size:12px; color:var(--faint); letter-spacing:.5px; padding-top:9px; }
+  .bar{ height:5px; border-radius:3px; background:var(--line); overflow:hidden; }
+  .bar i{ display:block; height:100%; background:var(--accent); transition:width .3s; }
   /* photo */
   .ph-prev{ width:100%; border-radius:10px; display:block; }
   .thumbs{ display:flex; gap:8px; flex-wrap:wrap; padding:12px; }
@@ -193,7 +207,9 @@ let sb=null,user=null;
 if(window.supabase) sb=window.supabase.createClient(SB_URL,SB_ANON,{auth:{persistSession:true,storageKey:"mirror_auth"}});
 
 // ===== data =====
-// entries: { "2026-08-04": {text, extra:{}, audio:[{path,dur}], photos:[path], mood, at} }
+// entries: { "2026-08-04": {text, extra:{}, audio:[{path,dur,size,tr}], photos:[path], mood, at} }
+//   audio[].tr   = その録音の文字起こし（本文とは別に、録音ごとに保持・編集する）
+//   audio[].path = Storage上の実体。null なら「文字起こしを確認して音声だけ削除した」状態
 let entries={};
 // intentions: 週/月の「気をつけること」 { id, scope:'week'|'month', period:'2026-W32'|'2026-08', text, checks:{ '2026-08-04':true } }
 let intentions=[];
@@ -215,7 +231,8 @@ function weekPeriod(key){ const [y,m,d]=key.split('-').map(Number); const dt=new
   const t=new Date(dt); t.setDate(t.getDate()+4-((t.getDay()+6)%7)); const y0=new Date(t.getFullYear(),0,1);
   const wk=Math.ceil((((t-y0)/86400000)+1)/7); return `${t.getFullYear()}-W${String(wk).padStart(2,'0')}`; }
 function monthPeriod(key){ return key.slice(0,7); }
-function hasEntry(key){ const e=entries[key]; return !!(e && (e.text?.trim() || (e.audio&&e.audio.length) || (e.photos&&e.photos.length))); }
+function hasEntry(key){ const e=entries[key];
+  return !!(e && (e.text?.trim() || (e.audio||[]).some(a=>a.path||a.tr?.trim()) || (e.photos&&e.photos.length))); }
 
 // ===== persistence =====
 const LS_KEY="mirror_v1";
@@ -254,6 +271,13 @@ async function mediaUrl(path){
   const {data}=await sb.storage.from("media").createSignedUrl(path,60*60*8);
   if(data?.signedUrl){ urlCache[path]=data.signedUrl; return data.signedUrl; }
   return null;
+}
+// Storage上の実体も必ず消す（JSONから参照を外すだけでは容量が減らないため）
+async function removeMedia(path){
+  if(!sb||!user||!path) return false;
+  const {error}=await sb.storage.from("media").remove([path]);
+  delete urlCache[path];
+  return !error;
 }
 
 // ===== tabs / render =====
@@ -343,7 +367,7 @@ function renderModeArea(){
       <div class="note" id="recNote" style="padding:0 20px;text-align:center">タップで録音開始</div>
     </div>
     <div id="recList"></div></div>
-    ${e.text? `<div class="note" style="padding-left:22px">文字起こしはTextタブで確認・編集できます</div>`:''}
+    ${(e.audio||[]).length? `<div class="note" style="padding-left:2px">再生して文字起こしを確かめ、直してから音声を削除できます。テキストは残ります。</div>`:''}
     </div>`;
     renderRecList();
   } else {
@@ -397,12 +421,12 @@ async function startRec(){
       if(note) note.textContent="保存中…";
       const path=await uploadMedia(blob,ext);
       const e=entries[viewDate]||{}; const audio=[...(e.audio||[])];
-      if(path) audio.push({path,dur:recSec});
-      const patch={audio};
-      if(transcript.trim()) patch.text=((e.text||"")+(e.text?"\n\n":"")+transcript.trim());
-      entries[viewDate]={...e,...patch,at:new Date().toISOString()};
+      if(path) audio.push({path,dur:recSec,size:blob.size,tr:transcript.trim()});
+      entries[viewDate]={...e,audio,at:new Date().toISOString()};
       saveState();
-      if(note) note.textContent = path ? (transcript.trim()?"保存＋文字起こし完了 ✓":"保存しました ✓") : "保存に失敗（オフライン？）";
+      if(note) note.textContent = path
+        ? (transcript.trim()?"保存＋文字起こし完了 ✓":"保存しました ✓（文字起こしなし）")
+        : "保存に失敗（オフライン？）";
       renderRecList();
     };
     mediaRec.start();
@@ -429,17 +453,69 @@ function startRecognition(){
   }catch(e){}
 }
 function stopRecognition(){ try{ recognizer && recognizer.stop(); }catch(e){} recognizer=null; }
+const DROP_OK="聞き比べOK → 音声を削除してテキストを残す";
+const DROP_NG="音声を削除（文字起こしが必要）";
 async function renderRecList(){
   const list=document.getElementById("recList"); if(!list)return;
   const e=entries[viewDate]||{}; const audio=e.audio||[];
   if(!audio.length){ list.innerHTML=""; return; }
-  list.innerHTML=audio.map((a,i)=>`<div class="opt"><span>録音 ${i+1} · ${String(Math.floor(a.dur/60)).padStart(2,'0')}:${String(a.dur%60).padStart(2,'0')}</span>
-    <button onclick="delAudio(${i})" style="color:var(--terra);background:none;border:none;font-size:13px;cursor:pointer">削除</button></div>
-    <div style="padding:0 16px 12px"><audio controls id="au${i}"></audio></div>`).join('');
-  for(let i=0;i<audio.length;i++){ const u=await mediaUrl(audio[i].path); const el=document.getElementById("au"+i); if(el&&u) el.src=u; }
+  list.innerHTML=audio.map((a,i)=>{
+    const dur=`${String(Math.floor(a.dur/60)).padStart(2,'0')}:${String(a.dur%60).padStart(2,'0')}`;
+    const hasTr=!!(a.tr&&a.tr.trim());
+    return `<div class="rec-card">
+      <div class="rec-head">
+        <span class="n">録音 ${i+1} · ${dur}${a.path?'':' · 音声削除済み'}</span>
+        <button class="x" onclick="delAudio(${i})">完全に削除</button>
+      </div>
+      ${a.path?`<audio controls id="au${i}"></audio>`:''}
+      <textarea class="tr-box" id="tr${i}" placeholder="文字起こしなし。聞きながらここに書けます。">${(a.tr||'').replace(/</g,'&lt;')}</textarea>
+      ${a.path
+        ? `<button class="btn-sm" id="drop${i}" ${hasTr?'':'disabled'} onclick="dropAudioKeepText(${i})">${hasTr?DROP_OK:DROP_NG}</button>
+           <div class="tr-warn" id="warn${i}" style="display:${hasTr?'none':'block'}">文字起こしがありません。このまま音声を消すと内容が失われます。</div>`
+        : `<div class="rec-gone">音声は削除済み · テキストのみ保存されています</div>`}
+    </div>`;
+  }).join('');
+  audio.forEach((a,i)=>{
+    const ta=document.getElementById("tr"+i);
+    if(ta) ta.addEventListener("input",()=>setTranscript(i,ta.value));
+  });
+  for(let i=0;i<audio.length;i++){
+    if(!audio[i].path) continue;
+    const u=await mediaUrl(audio[i].path); const el=document.getElementById("au"+i); if(el&&u) el.src=u;
+  }
 }
-function delAudio(i){ const e=entries[viewDate]||{}; const audio=[...(e.audio||[])]; audio.splice(i,1);
-  entries[viewDate]={...e,audio}; saveState(); renderRecList(); }
+// 入力のたびに再描画するとカーソルが飛ぶので、ボタンの状態だけ手で更新する
+function setTranscript(i,v){
+  const e=entries[viewDate]||{}; const audio=[...(e.audio||[])];
+  if(!audio[i])return;
+  audio[i]={...audio[i],tr:v};
+  entries[viewDate]={...e,audio,at:new Date().toISOString()};
+  saveState();
+  const ok=!!v.trim();
+  const btn=document.getElementById("drop"+i);
+  if(btn){ btn.disabled=!ok; btn.textContent=ok?DROP_OK:DROP_NG; }
+  const w=document.getElementById("warn"+i);
+  if(w) w.style.display=ok?"none":"block";
+}
+// 文字起こしを確認した上で、音声の実体だけを消す
+async function dropAudioKeepText(i){
+  const e=entries[viewDate]||{}; const audio=[...(e.audio||[])]; const a=audio[i];
+  if(!a||!a.path)return;
+  if(!confirm("音声ファイルを削除します。文字起こしのテキストは残ります。\n元に戻せません。よろしいですか？"))return;
+  hint("削除中…");
+  if(!await removeMedia(a.path)){ hint("削除に失敗（オフライン？）"); return; }
+  audio[i]={...a,path:null,size:0};
+  entries[viewDate]={...e,audio,at:new Date().toISOString()};
+  saveState(); renderRecList(); hint("音声を削除しました ✓");
+}
+async function delAudio(i){
+  const e=entries[viewDate]||{}; const audio=[...(e.audio||[])]; const a=audio[i];
+  if(!a)return;
+  if(!confirm("この録音を文字起こしごと完全に削除します。よろしいですか？"))return;
+  if(a.path) await removeMedia(a.path);
+  audio.splice(i,1);
+  entries[viewDate]={...e,audio}; saveState(); renderRecList(); hint("削除しました");
+}
 
 // ---- photo ----
 async function onPhotos(ev){
@@ -456,8 +532,10 @@ async function renderThumbs(){
   box.innerHTML=photos.map((p,i)=>`<img id="ph${i}" onclick="delPhoto(${i})" title="タップで削除">`).join('');
   for(let i=0;i<photos.length;i++){ const u=await mediaUrl(photos[i]); const el=document.getElementById("ph"+i); if(el&&u) el.src=u; }
 }
-function delPhoto(i){ if(!confirm("この写真を削除しますか？"))return;
-  const e=entries[viewDate]||{}; const photos=[...(e.photos||[])]; photos.splice(i,1);
+async function delPhoto(i){ if(!confirm("この写真を削除しますか？"))return;
+  const e=entries[viewDate]||{}; const photos=[...(e.photos||[])];
+  if(photos[i]) await removeMedia(photos[i]);
+  photos.splice(i,1);
   entries[viewDate]={...e,photos}; saveState(); renderThumbs(); }
 
 // ===== TIMELINE (dashboard) =====
@@ -574,18 +652,87 @@ function saveIntention(id){
 function delIntention(id){ intentions=intentions.filter(x=>x.id!==id); closeSheet(); render(); }
 
 // ===== SETTINGS =====
+const QUOTA=1024*1024*1024; // Supabase Free の Storage 上限 1GB
+const mb=b=>(b/1048576).toFixed(b<10485760?1:0)+" MB";
+// 文字起こし済みなのに音声が残っている録音＝削除して容量を減らせる候補
+function cleanupCandidates(){
+  const out=[];
+  Object.keys(entries).forEach(k=>(entries[k].audio||[]).forEach(a=>{
+    if(a.path && a.tr && a.tr.trim()) out.push({key:k,path:a.path});
+  }));
+  return out;
+}
+function referencedPaths(){
+  const s=new Set();
+  Object.values(entries).forEach(e=>{
+    (e.audio||[]).forEach(a=>{ if(a.path) s.add(a.path); });
+    (e.photos||[]).forEach(p=>s.add(p));
+  });
+  return s;
+}
+let orphanCache=[];
+async function refreshStorageStats(){
+  const use=document.getElementById("stUse"); if(!use)return;
+  if(!sb||!user){ use.textContent="接続待ち"; return; }
+  const {data,error}=await sb.storage.from("media").list(user.id,{limit:1000});
+  if(error||!data){ use.textContent="取得できません"; return; }
+  const bytes=data.reduce((n,o)=>n+(o.metadata?.size||0),0);
+  use.textContent=`${mb(bytes)} / 1 GB · ${data.length}ファイル`;
+  const bar=document.getElementById("stBar");
+  if(bar) bar.style.width=Math.min(100,bytes/QUOTA*100).toFixed(2)+"%";
+  const ref=referencedPaths();
+  orphanCache=data.map(o=>`${user.id}/${o.name}`).filter(p=>!ref.has(p));
+  const ol=document.getElementById("stOrph"); if(ol) ol.textContent=`${orphanCache.length}件`;
+  const ob=document.getElementById("orphBtn"); if(ob) ob.disabled=!orphanCache.length;
+}
+async function cleanupAll(){
+  const list=cleanupCandidates(); if(!list.length)return;
+  if(!confirm(`文字起こし済みの録音 ${list.length}件について、音声ファイルだけを削除します。\nテキストは残ります。元に戻せません。よろしいですか？`))return;
+  hint("削除中…"); let done=0;
+  for(const it of list){
+    if(!await removeMedia(it.path)) continue;
+    const arr=[...(entries[it.key].audio||[])];
+    const j=arr.findIndex(x=>x.path===it.path);
+    if(j>=0){ arr[j]={...arr[j],path:null,size:0}; entries[it.key]={...entries[it.key],audio:arr}; done++; }
+  }
+  saveState(); render(); hint(`${done}件の音声を削除しました ✓`);
+}
+async function purgeOrphans(){
+  if(!orphanCache.length)return;
+  if(!confirm(`どの記録からも参照されていないファイル ${orphanCache.length}件を削除します。よろしいですか？`))return;
+  hint("削除中…");
+  await sb.storage.from("media").remove(orphanCache);
+  orphanCache=[]; render(); hint("不要ファイルを削除しました ✓");
+}
 function renderSettings(){
   const el=document.getElementById("screen-settings");
   const status=user?`<span style="color:var(--accent);font-size:13px">同期中（全端末）</span>`:`<span style="color:var(--faint);font-size:13px">接続中…</span>`;
+  const cand=cleanupCandidates();
   el.innerHTML=`
     <div class="fs"><div class="lab">Cloud</div><div class="fcard">
       <div class="opt"><span>自動同期</span>${status}</div>
     </div><div class="note">ログイン不要。iPhone / Mac のどちらで書いても同じデータになります。</div></div>
+    <div class="fs"><div class="lab">Storage</div><div class="fcard">
+      <div class="opt"><span>使用量</span><span id="stUse" style="color:var(--faint);font-size:13px">計測中…</span></div>
+      <div style="padding:0 16px 15px"><div class="bar"><i id="stBar" style="width:0%"></i></div></div>
+      <div class="opt" style="display:block">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span>文字起こし済みの録音</span><span style="color:var(--faint);font-size:13px">${cand.length}件</span></div>
+        ${cand.length?`<button class="btn-sm" onclick="cleanupAll()">音声をまとめて削除（テキストは残す）</button>`:''}
+      </div>
+      <div class="opt" style="display:block">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span>未参照のファイル</span><span id="stOrph" style="color:var(--faint);font-size:13px">—</span></div>
+        <button class="btn-sm" id="orphBtn" disabled onclick="purgeOrphans()">未参照ファイルを削除</button>
+      </div>
+    </div>
+    <div class="note">無料枠は1GB。音声は約0.5〜1MB/分です。文字起こしを確かめてから音声を消すと大きく節約できます。</div></div>
     <div class="fs"><div class="lab">Data</div><div class="fcard">
       <div class="opt"><span>記録した日数</span><span style="color:var(--faint);font-size:13px">${Object.keys(entries).filter(hasEntry).length}日</span></div>
       <div class="opt"><span>Intentions</span><span style="color:var(--faint);font-size:13px">${intentions.length}</span></div>
     </div></div>
     <div class="note">音声と写真はクラウドに安全に保存され、あなただけが閲覧できます。</div>`;
+  refreshStorageStats();
 }
 
 // ===== sheet helpers =====
